@@ -1,0 +1,440 @@
+# GitHub Workload Container — REST Client Requests
+# ─────────────────────────────────────────────────────────────────────────────
+# VS Code extension required: REST Client (humao.rest-client)
+# Click "Send Request" above any ### block to execute.
+#
+# WORKFLOW
+#   1. Set environment variables and start the server (see README.md)
+#   2. Run Health Check to confirm the server is up
+#   3. (Optional) Run Discovery to enumerate repos / teams / members
+#   4. Run a Backup  → watch server logs for "backup completed" restorePointId=...
+#   5. Run List Restore Points → pick the restorePointId you want
+#   6. Update @restorePointId below and run a Restore
+#   7. Verify branches appear at https://github.com/<sourceOrg>/<targetRepo>
+# ─────────────────────────────────────────────────────────────────────────────
+
+# ── Variables ─────────────────────────────────────────────────────────────────
+@baseUrl        = http://localhost:8080
+@tenantId       = aman-veeam
+@sourceOrg      = aman-veeam
+@sourceRepo     = Github-B-R-POC
+@targetRepo     = Github-B-R-POC-restore
+
+# Update this after reading the backup response / List Restore Points output
+@restorePointId = backup-20260313-125704
+
+# A specific branch / tag / commit SHA to back up or restore
+@branch         = main
+@tag            = v1.0.0
+@commitSha      = abc1234567890abcdef1234567890abcdef123456
+
+
+###############################################################################
+# 1. HEALTH CHECK
+# Purpose : Verify the server is running and healthy.
+# Expected: 200 {"status":"healthy"}
+###############################################################################
+
+### Health Check
+GET {{baseUrl}}/health
+Accept: application/json
+
+
+###############################################################################
+# 2. DISCOVERY
+# Purpose : Enumerate all repositories, teams, and members in the org.
+#           Results are published to the Inventory Service (or logged locally).
+# Expected: 202 {"started":true,"taskType":"discovery"}
+#           Watch server logs for "discovery completed"
+###############################################################################
+
+### Discovery — full organisation
+POST {{baseUrl}}/tasks
+Content-Type: application/json
+
+{
+  "taskId":   "discovery-001",
+  "tenantId": "{{tenantId}}",
+  "taskType": "discovery",
+  "taskParams": {
+    "resource": {
+      "id":         "{{sourceOrg}}",
+      "type":       "org",
+      "externalId": "{{sourceOrg}}"
+    }
+  }
+}
+
+
+###############################################################################
+# 3. BACKUP — Full repository (all branches + tags)
+#
+# resource.type values accepted:
+#   "github-repo"  → externalId = org name, id = repo name  (recommended)
+#   "repository"   → externalId = "org/repo"
+#
+# Expected: 202 {"started":true,"taskType":"backup"}
+#   Server log: "backup completed" restorePointId=backup-YYYYMMDD-HHmmss
+###############################################################################
+
+### Backup — full repo (all branches + tags, default options)
+# @name backupFull
+POST {{baseUrl}}/tasks
+Content-Type: application/json
+
+{
+  "taskId":   "backup-full-001",
+  "tenantId": "{{tenantId}}",
+  "taskType": "backup",
+  "taskParams": {
+    "resource": {
+      "id":         "{{sourceRepo}}",
+      "type":       "github-repo",
+      "externalId": "{{sourceOrg}}"
+    }
+  }
+}
+
+
+### Backup — full repo with extended options (issues, PRs, releases)
+POST {{baseUrl}}/tasks
+Content-Type: application/json
+
+{
+  "taskId":   "backup-full-002",
+  "tenantId": "{{tenantId}}",
+  "taskType": "backup",
+  "taskParams": {
+    "resource": {
+      "id":         "{{sourceRepo}}",
+      "type":       "github-repo",
+      "externalId": "{{sourceOrg}}"
+    },
+    "backupOptions": "{\"includeIssues\":true,\"includePRs\":true,\"includeReleases\":true,\"streamRepos\":true}"
+  }
+}
+
+
+###############################################################################
+# 4. BACKUP — Granular: Branch level
+#
+# Backs up only the specified branch (refs/heads/<branch>).
+# The resulting packfile contains only commits reachable from that branch.
+#
+# Use case: nightly incremental branch protection, or backup a feature branch
+#           before a risky rebase.
+###############################################################################
+
+### Backup — single branch (main)
+# @name backupBranch
+POST {{baseUrl}}/tasks
+Content-Type: application/json
+
+{
+  "taskId":   "backup-branch-001",
+  "tenantId": "{{tenantId}}",
+  "taskType": "backup",
+  "taskParams": {
+    "resource": {
+      "id":         "{{sourceRepo}}",
+      "type":       "github-repo",
+      "externalId": "{{sourceOrg}}"
+    },
+    "backupOptions": "{\"branch\":\"{{branch}}\"}"
+  }
+}
+
+
+###############################################################################
+# 5. BACKUP — Granular: Tag level
+#
+# Backs up only the specified tag (refs/tags/<tag>).
+# Useful for archiving a release snapshot without storing the full history.
+###############################################################################
+
+### Backup — single tag (v1.0.0)
+# @name backupTag
+POST {{baseUrl}}/tasks
+Content-Type: application/json
+
+{
+  "taskId":   "backup-tag-001",
+  "tenantId": "{{tenantId}}",
+  "taskType": "backup",
+  "taskParams": {
+    "resource": {
+      "id":         "{{sourceRepo}}",
+      "type":       "github-repo",
+      "externalId": "{{sourceOrg}}"
+    },
+    "backupOptions": "{\"tag\":\"{{tag}}\"}"
+  }
+}
+
+
+###############################################################################
+# 6. BACKUP — Granular: Commit level
+#
+# Backs up only the objects reachable from the specified commit SHA.
+# Note: commit-level backup stores the commit under a synthetic ref
+#       refs/heads/_commit_<sha> so the packfile is valid git data.
+###############################################################################
+
+### Backup — single commit SHA
+# @name backupCommit
+POST {{baseUrl}}/tasks
+Content-Type: application/json
+
+{
+  "taskId":   "backup-commit-001",
+  "tenantId": "{{tenantId}}",
+  "taskType": "backup",
+  "taskParams": {
+    "resource": {
+      "id":         "{{sourceRepo}}",
+      "type":       "github-repo",
+      "externalId": "{{sourceOrg}}"
+    },
+    "backupOptions": "{\"commit\":\"{{commitSha}}\"}"
+  }
+}
+
+
+###############################################################################
+# 7. LIST RESTORE POINTS
+# Purpose : Discover all available backups for an org / repository before
+#           choosing which one to restore from.
+#
+# Query params:
+#   org  (required) — GitHub organisation name
+#   repo (optional) — source repository name; required for single-repo backups
+#
+# Expected: 200  JSON array of restore point summaries with:
+#   restorePointId, timestamp, status, sizeBytes, resources
+###############################################################################
+
+### List restore points — aman-veeam/github-initial-poc-code
+# @name listRestorePoints
+GET {{baseUrl}}/restore-points?org={{sourceOrg}}&repo={{sourceRepo}}
+Accept: application/json
+
+
+### List restore points — org-level backups only (no repo filter)
+GET {{baseUrl}}/restore-points?org={{sourceOrg}}
+Accept: application/json
+
+
+###############################################################################
+# 8. RESTORE — Full repository (all branches + tags → --mirror push)
+#
+# How target is resolved:
+#   restoreOptions.targetOrg = "org"             → restore to same repo name
+#   restoreOptions.targetOrg = "org/repoName"    → restore to repoName
+#
+# Expected: 202 {"started":true,"taskType":"restore"}
+#   Server log: "git content pushed successfully"  repo={{targetRepo}}
+#   Verify  : https://github.com/{{sourceOrg}}/{{targetRepo}}
+###############################################################################
+
+### Restore — full repo → github-workload-backup-test
+# @name restoreFull
+POST {{baseUrl}}/tasks
+Content-Type: application/json
+
+{
+  "taskId":   "restore-full-001",
+  "tenantId": "{{tenantId}}",
+  "taskType": "restore",
+  "taskParams": {
+    "resource": {
+      "id":         "{{sourceRepo}}",
+      "type":       "github-repo",
+      "externalId": "{{sourceOrg}}"
+    },
+    "restorePointId": "{{restorePointId}}",
+    "restoreOptions": "{\"targetOrg\":\"{{sourceOrg}}/{{targetRepo}}\"}"
+  }
+}
+
+
+### Restore — in-place (same repo name)
+POST {{baseUrl}}/tasks
+Content-Type: application/json
+
+{
+  "taskId":   "restore-full-002",
+  "tenantId": "{{tenantId}}",
+  "taskType": "restore",
+  "taskParams": {
+    "resource": {
+      "id":         "{{sourceRepo}}",
+      "type":       "github-repo",
+      "externalId": "{{sourceOrg}}"
+    },
+    "restorePointId": "{{restorePointId}}",
+    "restoreOptions": "{\"targetOrg\":\"{{sourceOrg}}\"}"
+  }
+}
+
+
+### Restore — full options (repos + issues + PRs + releases)
+POST {{baseUrl}}/tasks
+Content-Type: application/json
+
+{
+  "taskId":   "restore-full-003",
+  "tenantId": "{{tenantId}}",
+  "taskType": "restore",
+  "taskParams": {
+    "resource": {
+      "id":         "{{sourceRepo}}",
+      "type":       "github-repo",
+      "externalId": "{{sourceOrg}}"
+    },
+    "restorePointId": "{{restorePointId}}",
+    "restoreOptions": "{\"restoreRepos\":true,\"restoreIssues\":true,\"restorePRs\":true,\"restoreReleases\":true,\"targetOrg\":\"{{sourceOrg}}/{{targetRepo}}\"}"
+  }
+}
+
+
+###############################################################################
+# 9. RESTORE — Granular: Branch level
+#
+# Restores only one branch from the backup.
+# By default, the branch is pushed to the same name on the target repo.
+# Set "targetBranch" to rename it during restore.
+#
+# Refspec used internally: refs/heads/<sourceBranch>:refs/heads/<targetBranch>
+###############################################################################
+
+### Restore — single branch (main → main)
+# @name restoreBranch
+POST {{baseUrl}}/tasks
+Content-Type: application/json
+
+{
+  "taskId":   "restore-branch-001",
+  "tenantId": "{{tenantId}}",
+  "taskType": "restore",
+  "taskParams": {
+    "resource": {
+      "id":         "{{sourceRepo}}",
+      "type":       "github-repo",
+      "externalId": "{{sourceOrg}}"
+    },
+    "restorePointId": "{{restorePointId}}",
+    "restoreOptions": "{\"sourceBranch\":\"{{branch}}\",\"targetOrg\":\"{{sourceOrg}}/{{targetRepo}}\"}"
+  }
+}
+
+
+### Restore — branch with rename (main → restored-main)
+POST {{baseUrl}}/tasks
+Content-Type: application/json
+
+{
+  "taskId":   "restore-branch-002",
+  "tenantId": "{{tenantId}}",
+  "taskType": "restore",
+  "taskParams": {
+    "resource": {
+      "id":         "{{sourceRepo}}",
+      "type":       "github-repo",
+      "externalId": "{{sourceOrg}}"
+    },
+    "restorePointId": "{{restorePointId}}",
+    "restoreOptions": "{\"sourceBranch\":\"{{branch}}\",\"targetBranch\":\"restored-main\",\"targetOrg\":\"{{sourceOrg}}/{{targetRepo}}\"}"
+  }
+}
+
+
+###############################################################################
+# 10. RESTORE — Granular: Tag level
+#
+# Restores only one tag from the backup.
+# Without "targetBranch": tag is pushed as refs/tags/<tag> on the target repo.
+# With    "targetBranch": tag is pushed as a branch refs/heads/<targetBranch>.
+###############################################################################
+
+### Restore — single tag (v1.0.0 → v1.0.0 tag on target)
+# @name restoreTag
+POST {{baseUrl}}/tasks
+Content-Type: application/json
+
+{
+  "taskId":   "restore-tag-001",
+  "tenantId": "{{tenantId}}",
+  "taskType": "restore",
+  "taskParams": {
+    "resource": {
+      "id":         "{{sourceRepo}}",
+      "type":       "github-repo",
+      "externalId": "{{sourceOrg}}"
+    },
+    "restorePointId": "{{restorePointId}}",
+    "restoreOptions": "{\"sourceTag\":\"{{tag}}\",\"targetOrg\":\"{{sourceOrg}}/{{targetRepo}}\"}"
+  }
+}
+
+
+### Restore — tag as a new branch (v1.0.0 → branch "release-v1")
+POST {{baseUrl}}/tasks
+Content-Type: application/json
+
+{
+  "taskId":   "restore-tag-002",
+  "tenantId": "{{tenantId}}",
+  "taskType": "restore",
+  "taskParams": {
+    "resource": {
+      "id":         "{{sourceRepo}}",
+      "type":       "github-repo",
+      "externalId": "{{sourceOrg}}"
+    },
+    "restorePointId": "{{restorePointId}}",
+    "restoreOptions": "{\"sourceTag\":\"{{tag}}\",\"targetBranch\":\"release-v1\",\"targetOrg\":\"{{sourceOrg}}/{{targetRepo}}\"}"
+  }
+}
+
+
+###############################################################################
+# 11. RESTORE — Granular: Commit level
+#
+# Restores a specific commit SHA as a new branch on the target repo.
+# "targetBranch" is REQUIRED when restoring a commit.
+#
+# Refspec used internally: <commitSha>:refs/heads/<targetBranch>
+###############################################################################
+
+### Restore — single commit → new branch "restored-from-commit"
+# @name restoreCommit
+POST {{baseUrl}}/tasks
+Content-Type: application/json
+
+{
+  "taskId":   "restore-commit-001",
+  "tenantId": "{{tenantId}}",
+  "taskType": "restore",
+  "taskParams": {
+    "resource": {
+      "id":         "{{sourceRepo}}",
+      "type":       "github-repo",
+      "externalId": "{{sourceOrg}}"
+    },
+    "restorePointId": "{{restorePointId}}",
+    "restoreOptions": "{\"sourceCommit\":\"{{commitSha}}\",\"targetBranch\":\"restored-from-commit\",\"targetOrg\":\"{{sourceOrg}}/{{targetRepo}}\"}"
+  }
+}
+
+
+###############################################################################
+# 12. VERIFY BACKUP IN AZURE BLOB (curl — no server needed)
+# Purpose : Directly query Azure Blob Storage to list backup blobs and confirm
+#           what has been saved, without relying on the server.
+# Replace <SAS_TOKEN> with your actual SAS token.
+###############################################################################
+
+### List blobs in Azure (requires SAS token in URL — update before running)
+# @name listAzureBlobs
+GET https://wpdevstorageacc.blob.core.windows.net/github-workload-storage?restype=container&comp=list&prefix={{sourceOrg}}/{{sourceRepo}}/&sv=2024-11-04&ss=bfqt&srt=co&sp=rwdlacupiytfx&se=2026-08-01T05:25:28Z&st=2026-02-26T22:10:28Z&spr=https&sig=fuSqW4WnW06ItfEZ9zccfM4uRtdvlTCp8dXIYMKYVb4%3D
+Accept: application/xml
